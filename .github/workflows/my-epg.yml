@@ -21,14 +21,30 @@ jobs:
           curl -s https://iptv-org.github.io/iptv/countries/ca.m3u > ca.m3u
           node -e '
             const fs = require("fs");
+            const path = require("path");
             const m3u = fs.readFileSync("ca.m3u", "utf8");
             const ids = new Set([...m3u.matchAll(/tvg-id="([^"]+)"/g)].map(m => m[1]));
-            const xml = fs.readFileSync("sites/tvpassport.com/tvpassport.com.channels.xml", "utf8");
-            const filtered = xml.replace(/<channel\b[\s\S]*?<\/channel>/g, block => {
-              const idMatch = block.match(/xmltv_id="([^"]+)"/);
-              return (idMatch && ids.has(idMatch[1])) ? block : "";
-            });
-            fs.writeFileSync("ca_only.channels.xml", filtered);
+            const seen = new Set();
+            let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<channels>\n";
+            for (const dir of fs.readdirSync("sites")) {
+              const fullDir = path.join("sites", dir);
+              if (!fs.statSync(fullDir).isDirectory()) continue;
+              for (const file of fs.readdirSync(fullDir)) {
+                if (!file.endsWith(".channels.xml")) continue;
+                const xml = fs.readFileSync(path.join(fullDir, file), "utf8");
+                const blocks = xml.match(/<channel\b[\s\S]*?<\/channel>/g) || [];
+                for (const block of blocks) {
+                  const idMatch = block.match(/xmltv_id="([^"]+)"/);
+                  if (idMatch && ids.has(idMatch[1]) && !seen.has(idMatch[1])) {
+                    seen.add(idMatch[1]);
+                    out += "  " + block + "\n";
+                  }
+                }
+              }
+            }
+            out += "</channels>\n";
+            fs.writeFileSync("ca_only.channels.xml", out);
+            console.log("Matched channels:", seen.size);
           '
       - run: npm run grab --- --channels=ca_only.channels.xml --days=1 --output=public/guide.xml
       - name: Deploy to GitHub Pages

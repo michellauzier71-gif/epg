@@ -16,9 +16,11 @@ jobs:
         with:
           node-version: 20
       - run: npm install
-      - run: npm run grab --- --channels=sites/tvpassport.com/tvpassport.com_ca.channels.xml --output=public/guide.xml
+      - run: mkdir -p public
+      - run: npm run grab --- --site=tvpassport.com --output=public/guide.xml
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./public
+

@@ -55,7 +55,6 @@ jobs:
             const xml = fs.readFileSync("canada.xml", "utf8");
             const m3u = fs.readFileSync("ca.m3u", "utf8");
 
-            // Essaie de trouver le tvg-id associé à CFTM dans la liste ca.m3u
             const m3uLines = m3u.split(/\r?\n/);
             let m3uTvaId = null;
             for (let i = 0; i < m3uLines.length; i++) {
@@ -79,7 +78,6 @@ jobs:
               }
             }
 
-            // Ajoute aussi une entrée channel avec le tvg-id de ca.m3u si trouvé
             if (m3uTvaId && !matchedIds.has(m3uTvaId)) {
               keptChannels.push(`  <channel id="${m3uTvaId}"><display-name>TVA (CFTM-DT)</display-name></channel>`);
             }
@@ -97,13 +95,23 @@ jobs:
               }
             }
 
-            const out =
+            const tvaXml =
               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
               "<tv generator-info-name=\"TVA-Only-Filter\">\n" +
               keptChannels.join("\n") + "\n" +
               keptProgs.join("\n") + "\n" +
               "</tv>\n";
-            fs.writeFileSync("public/tva.xml", out);
+            fs.writeFileSync("public/tva.xml", tvaXml);
+
+            if (fs.existsSync("public/guide.xml")) {
+              let mainXml = fs.readFileSync("public/guide.xml", "utf8");
+              const extraContent = "\n" + keptChannels.join("\n") + "\n" + keptProgs.join("\n") + "\n";
+              if (/<\/tv>/i.test(mainXml)) {
+                mainXml = mainXml.replace(/<\/tv>\s*$/i, extraContent + "</tv>\n");
+                fs.writeFileSync("public/guide.xml", mainXml);
+              }
+            }
+
             console.log("m3uTvaId:", m3uTvaId, "TVA channels:", matchedIds.size, "TVA programmes:", keptProgs.length);
           '
       - name: Deploy to GitHub Pages

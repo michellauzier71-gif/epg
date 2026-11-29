@@ -56,52 +56,44 @@ jobs:
             const m3u = fs.readFileSync("ca.m3u", "utf8");
 
             const m3uLines = m3u.split(/\r?\n/);
-            let m3uTvaId = null;
+            const targetIds = new Set();
             for (let i = 0; i < m3uLines.length; i++) {
-              if (/cftm/i.test(m3uLines[i])) {
-                const match = m3uLines[i].match(/tvg-id="([^"]+)"/);
-                if (match && match[1]) {
-                  m3uTvaId = match[1];
-                  break;
-                }
+              if (/tva.*cftm|cftm-dt|tvamontrealcftm/i.test(m3uLines[i])) {
+                const match = m3uLines[i].match(/tvg-id="([^"]+)"/i);
+                if (match && match[1]) targetIds.add(match[1]);
               }
             }
+            if (targetIds.size === 0) targetIds.add("TVA.ca@CFTMDT");
 
             const channelBlocks = xml.match(/<channel\b[\s\S]*?<\/channel>/g) || [];
-            const matchedIds = new Set();
-            const keptChannels = [];
+            const sourceTvaIds = new Set();
+            const rawTvaChannels = [];
             for (const block of channelBlocks) {
-              if (/tva|cftm/i.test(block)) {
+              if (/\btva\b|cftm/i.test(block)) {
                 const idMatch = block.match(/\bid="([^"]+)"/);
-                if (idMatch) matchedIds.add(idMatch[1]);
-                keptChannels.push("  " + block);
+                if (idMatch) sourceTvaIds.add(idMatch[1]);
+                rawTvaChannels.push(block);
               }
-            }
-
-            if (m3uTvaId && !matchedIds.has(m3uTvaId)) {
-              keptChannels.push(`  <channel id="${m3uTvaId}"><display-name>TVA (CFTM-DT)</display-name></channel>`);
             }
 
             const progBlocks = xml.match(/<programme\b[\s\S]*?<\/programme>/g) || [];
-            const keptProgs = [];
+            const rawTvaProgs = [];
             for (const block of progBlocks) {
               const chMatch = block.match(/\bchannel="([^"]+)"/);
-              if (chMatch && matchedIds.has(chMatch[1])) {
-                keptProgs.push("  " + block);
-                if (m3uTvaId && m3uTvaId !== chMatch[1]) {
-                  const cloned = block.replace(`channel="${chMatch[1]}"`, `channel="${m3uTvaId}"`);
-                  keptProgs.push("  " + cloned);
+              if (chMatch && sourceTvaIds.has(chMatch[1])) {
+                rawTvaProgs.push(block);
+                for (const tid of targetIds) {
+                  if (tid !== chMatch[1]) {
+                    rawTvaProgs.push(block.replace(/\bchannel="[^"]+"/, `channel="${tid}"`));
+                  }
                 }
               }
             }
 
-            const tvaXml =
-              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-              "<tv generator-info-name=\"TVA-Only-Filter\">\n" +
-              keptChannels.join("\n") + "\n" +
-              keptProgs.join("\n") + "\n" +
-              "</tv>\n";
-            fs.writeFileSync("public/tva.xml", tvaXml);
+            const extraChannels = [...rawTvaChannels];
+            for (const tid of targetIds) {
+              extraChannels.push(`<channel id="${tid}"><display-name>TVA (CFTM-DT)</display-name></channel>`);
+            }
 
             if (fs.existsSync("public/guide.xml")) {
               let mainXml = fs.readFileSync("public/guide.xml", "utf8");
@@ -115,28 +107,36 @@ jobs:
                 )
               );
 
-              const safeChannels = keptChannels.filter(block => {
+              const safeChannels = extraChannels.filter(block => {
                 const idMatch = block.match(/\bid="([^"]+)"/);
                 return idMatch && !existingChannelIds.has(idMatch[1]);
               });
 
-              const safeProgs = keptProgs.filter(block => {
+              const safeProgs = rawTvaProgs.filter(block => {
                 const startMatch = block.match(/\bstart="([^"]+)"/);
                 const chMatch = block.match(/\bchannel="([^"]+)"/);
                 if (!startMatch || !chMatch) return false;
                 return !existingProgKeys.has(`${chMatch[1]}|${startMatch[1]}`);
               });
 
-              const extraContent =
-                (safeChannels.length ? "\n" + safeChannels.join("\n") : "") +
-                (safeProgs.length ? "\n" + safeProgs.join("\n") : "") +
-                "\n";
-
-              if (/<\/tv>/i.test(mainXml)) {
-                mainXml = mainXml.replace(/<\/tv>\s*$/i, extraContent + "</tv>\n");
-                fs.writeFileSync("public/guide.xml", mainXml);
+              if (safeChannels.length > 0) {
+                const lastChannelIdx = mainXml.lastIndexOf("</channel>");
+                if (lastChannelIdx !== -1) {
+                  const insertPos = lastChannelIdx + "</channel>".length;
+                  mainXml =
+                    mainXml.slice(0, insertPos) +
+                    "\n  " +
+                    safeChannels.join("\n  ") +
+                    mainXml.slice(insertPos);
+                }
               }
-              console.log("Added safe channels:", safeChannels.length, "Added safe programmes:", safeProgs.length);
+
+              if (safeProgs.length > 0 && /<\/tv>/i.test(mainXml)) {
+                mainXml = mainXml.replace(/<\/tv>\s*$/i, "  " + safeProgs.join("\n  ") + "\n</tv>\n");
+              }
+
+              fs.writeFileSync("public/guide.xml", mainXml);
+              console.log("Target IDs:", [...targetIds], "Added channels:", safeChannels.length, "Added programmes:", safeProgs.length);
             }
           '
       - name: Deploy to GitHub Pages
@@ -144,3 +144,4 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./public
+

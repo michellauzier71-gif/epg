@@ -19,6 +19,7 @@ jobs:
       - run: mkdir -p public
       - run: |
           curl -s https://iptv-org.github.io/iptv/countries/ca.m3u > ca.m3u
+          grep -iE "cftm|tva" ca.m3u || true
           node -e '
             const fs = require("fs");
             const path = require("path");
@@ -56,14 +57,13 @@ jobs:
             const m3u = fs.readFileSync("ca.m3u", "utf8");
 
             const m3uLines = m3u.split(/\r?\n/);
-            const targetIds = new Set();
+            const targetIds = new Set(["TVA.ca@CFTMDT"]);
             for (let i = 0; i < m3uLines.length; i++) {
-              if (/tva.*cftm|cftm-dt|tvamontrealcftm/i.test(m3uLines[i])) {
+              if (/cftm|\btva\b/i.test(m3uLines[i])) {
                 const match = m3uLines[i].match(/tvg-id="([^"]+)"/i);
                 if (match && match[1]) targetIds.add(match[1]);
               }
             }
-            if (targetIds.size === 0) targetIds.add("TVA.ca@CFTMDT");
 
             const channelBlocks = xml.match(/<channel\b[\s\S]*?<\/channel>/g) || [];
             const sourceTvaIds = new Set();
@@ -144,4 +144,3 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./public
-

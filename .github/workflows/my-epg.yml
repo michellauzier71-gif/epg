@@ -47,9 +47,42 @@ jobs:
             console.log("Matched channels:", seen.size);
           '
       - run: npm run grab --- --channels=ca_only.channels.xml --days=1 --output=public/guide.xml
+      - run: |
+          curl -sL https://www.open-epg.com/files/canada.xml -o canada.xml
+          node -e '
+            const fs = require("fs");
+            const xml = fs.readFileSync("canada.xml", "utf8");
+            const channelBlocks = xml.match(/<channel\b[\s\S]*?<\/channel>/g) || [];
+            const matchedIds = new Set();
+            const keptChannels = [];
+            for (const block of channelBlocks) {
+              if (/tva|cftm/i.test(block)) {
+                const idMatch = block.match(/\bid="([^"]+)"/);
+                if (idMatch) matchedIds.add(idMatch[1]);
+                keptChannels.push("  " + block);
+              }
+            }
+            const progBlocks = xml.match(/<programme\b[\s\S]*?<\/programme>/g) || [];
+            const keptProgs = [];
+            for (const block of progBlocks) {
+              const chMatch = block.match(/\bchannel="([^"]+)"/);
+              if (chMatch && matchedIds.has(chMatch[1])) {
+                keptProgs.push("  " + block);
+              }
+            }
+            const out =
+              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+              "<tv generator-info-name=\"TVA-Only-Filter\">\n" +
+              keptChannels.join("\n") + "\n" +
+              keptProgs.join("\n") + "\n" +
+              "</tv>\n";
+            fs.writeFileSync("public/tva.xml", out);
+            console.log("TVA channels kept:", matchedIds.size, "TVA programmes kept:", keptProgs.length);
+          '
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./public
+
 

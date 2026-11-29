@@ -19,7 +19,6 @@ jobs:
       - run: mkdir -p public
       - run: |
           curl -s https://iptv-org.github.io/iptv/countries/ca.m3u > ca.m3u
-          grep -iE "cftm|tva" ca.m3u || true
           node -e '
             const fs = require("fs");
             const path = require("path");
@@ -45,7 +44,6 @@ jobs:
             }
             out += "</channels>\n";
             fs.writeFileSync("ca_only.channels.xml", out);
-            console.log("Matched channels:", seen.size);
           '
       - run: npm run grab --- --channels=ca_only.channels.xml --days=1 --output=public/guide.xml
       - run: |
@@ -56,88 +54,43 @@ jobs:
             const xml = fs.readFileSync("canada.xml", "utf8");
             const m3u = fs.readFileSync("ca.m3u", "utf8");
 
-            const m3uLines = m3u.split(/\r?\n/);
-            const targetIds = new Set(["TVA.ca@CFTMDT"]);
-            for (let i = 0; i < m3uLines.length; i++) {
-              if (/cftm|\btva\b/i.test(m3uLines[i])) {
-                const match = m3uLines[i].match(/tvg-id="([^"]+)"/i);
-                if (match && match[1]) targetIds.add(match[1]);
+            const lines = m3u.split(/\r?\n/);
+            for (let i = 0; i < lines.length; i++) {
+              if (/CFTM-DT/i.test(lines[i])) {
+                console.log("LIGNE M3U EXACTE:", lines[i]);
               }
             }
 
             const channelBlocks = xml.match(/<channel\b[\s\S]*?<\/channel>/g) || [];
-            const sourceTvaIds = new Set();
-            const rawTvaChannels = [];
+            let cftmSourceId = null;
             for (const block of channelBlocks) {
-              if (/\btva\b|cftm/i.test(block)) {
+              if (/CFTM|TVA.*Montr/i.test(block)) {
                 const idMatch = block.match(/\bid="([^"]+)"/);
-                if (idMatch) sourceTvaIds.add(idMatch[1]);
-                rawTvaChannels.push(block);
+                if (idMatch) {
+                  cftmSourceId = idMatch[1];
+                  console.log("OPEN-EPG TVA ID:", cftmSourceId);
+                  break;
+                }
               }
             }
 
             const progBlocks = xml.match(/<programme\b[\s\S]*?<\/programme>/g) || [];
-            const rawTvaProgs = [];
+            const tvaProgs = [];
             for (const block of progBlocks) {
               const chMatch = block.match(/\bchannel="([^"]+)"/);
-              if (chMatch && sourceTvaIds.has(chMatch[1])) {
-                rawTvaProgs.push(block);
-                for (const tid of targetIds) {
-                  if (tid !== chMatch[1]) {
-                    rawTvaProgs.push(block.replace(/\bchannel="[^"]+"/, `channel="${tid}"`));
-                  }
-                }
+              if (chMatch && chMatch[1] === cftmSourceId) {
+                tvaProgs.push("  " + block.replace(/\bchannel="[^"]+"/, `channel="TVA.ca@CFTMDT"`));
               }
             }
 
-            const extraChannels = [...rawTvaChannels];
-            for (const tid of targetIds) {
-              extraChannels.push(`<channel id="${tid}"><display-name>TVA (CFTM-DT)</display-name></channel>`);
-            }
-
-            if (fs.existsSync("public/guide.xml")) {
-              let mainXml = fs.readFileSync("public/guide.xml", "utf8");
-
-              const existingChannelIds = new Set(
-                [...mainXml.matchAll(/<channel\b[^>]*\bid="([^"]+)"/g)].map(m => m[1])
-              );
-              const existingProgKeys = new Set(
-                [...mainXml.matchAll(/<programme\b[^>]*\bstart="([^"]+)"[^>]*\bchannel="([^"]+)"/g)].map(
-                  m => `${m[2]}|${m[1]}`
-                )
-              );
-
-              const safeChannels = extraChannels.filter(block => {
-                const idMatch = block.match(/\bid="([^"]+)"/);
-                return idMatch && !existingChannelIds.has(idMatch[1]);
-              });
-
-              const safeProgs = rawTvaProgs.filter(block => {
-                const startMatch = block.match(/\bstart="([^"]+)"/);
-                const chMatch = block.match(/\bchannel="([^"]+)"/);
-                if (!startMatch || !chMatch) return false;
-                return !existingProgKeys.has(`${chMatch[1]}|${startMatch[1]}`);
-              });
-
-              if (safeChannels.length > 0) {
-                const lastChannelIdx = mainXml.lastIndexOf("</channel>");
-                if (lastChannelIdx !== -1) {
-                  const insertPos = lastChannelIdx + "</channel>".length;
-                  mainXml =
-                    mainXml.slice(0, insertPos) +
-                    "\n  " +
-                    safeChannels.join("\n  ") +
-                    mainXml.slice(insertPos);
-                }
-              }
-
-              if (safeProgs.length > 0 && /<\/tv>/i.test(mainXml)) {
-                mainXml = mainXml.replace(/<\/tv>\s*$/i, "  " + safeProgs.join("\n  ") + "\n</tv>\n");
-              }
-
-              fs.writeFileSync("public/guide.xml", mainXml);
-              console.log("Target IDs:", [...targetIds], "Added channels:", safeChannels.length, "Added programmes:", safeProgs.length);
-            }
+            const tvaXml =
+              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+              "<tv>\n" +
+              "  <channel id=\"TVA.ca@CFTMDT\"><display-name>TVA (Canada) CFTM-DT</display-name></channel>\n" +
+              tvaProgs.join("\n") + "\n" +
+              "</tv>\n";
+            fs.writeFileSync("public/tva.xml", tvaXml);
+            console.log("Programmes CFTM écrits dans tva.xml:", tvaProgs.length);
           '
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4

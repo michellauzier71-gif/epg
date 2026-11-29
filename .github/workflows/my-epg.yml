@@ -1,99 +1,53 @@
-name: Build Canada EPG
-on:
-  schedule:
-    - cron: '0 6 * * *'
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - run: npm install
-      - run: mkdir -p public
-      - run: |
-          curl -s https://iptv-org.github.io/iptv/countries/ca.m3u > ca.m3u
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const m3u = fs.readFileSync("ca.m3u", "utf8");
-            const ids = new Set([...m3u.matchAll(/tvg-id="([^"]+)"/g)].map(m => m[1]));
-            const seen = new Set();
-            let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<channels>\n";
-            for (const dir of fs.readdirSync("sites")) {
-              const fullDir = path.join("sites", dir);
-              if (!fs.statSync(fullDir).isDirectory()) continue;
-              for (const file of fs.readdirSync(fullDir)) {
-                if (!file.endsWith(".channels.xml")) continue;
-                const xml = fs.readFileSync(path.join(fullDir, file), "utf8");
-                const blocks = xml.match(/<channel\b[\s\S]*?<\/channel>/g) || [];
-                for (const block of blocks) {
-                  const idMatch = block.match(/xmltv_id="([^"]+)"/);
-                  if (idMatch && ids.has(idMatch[1]) && !seen.has(idMatch[1])) {
-                    seen.add(idMatch[1]);
-                    out += "  " + block + "\n";
-                  }
-                }
-              }
-            }
-            out += "</channels>\n";
-            fs.writeFileSync("ca_only.channels.xml", out);
-          '
-      - run: npm run grab --- --channels=ca_only.channels.xml --days=1 --output=public/guide.xml
       - run: |
           curl -sL https://www.open-epg.com/files/canada.xml.gz -o canada.xml.gz
           gunzip -f canada.xml.gz
           node -e '
             const fs = require("fs");
             const xml = fs.readFileSync("canada.xml", "utf8");
-            const m3u = fs.readFileSync("ca.m3u", "utf8");
-
-            const lines = m3u.split(/\r?\n/);
-            for (let i = 0; i < lines.length; i++) {
-              if (/CFTM-DT/i.test(lines[i])) {
-                console.log("LIGNE M3U EXACTE:", lines[i]);
-              }
-            }
-
-            const channelBlocks = xml.match(/<channel\b[\s\S]*?<\/channel>/g) || [];
-            let cftmSourceId = null;
-            for (const block of channelBlocks) {
-              if (/CFTM|TVA.*Montr/i.test(block)) {
-                const idMatch = block.match(/\bid="([^"]+)"/);
-                if (idMatch) {
-                  cftmSourceId = idMatch[1];
-                  console.log("OPEN-EPG TVA ID:", cftmSourceId);
-                  break;
-                }
-              }
-            }
+            const tvaId = "TVA.ca@CFTMDT";
 
             const progBlocks = xml.match(/<programme\b[\s\S]*?<\/programme>/g) || [];
             const tvaProgs = [];
             for (const block of progBlocks) {
               const chMatch = block.match(/\bchannel="([^"]+)"/);
-              if (chMatch && chMatch[1] === cftmSourceId) {
-                tvaProgs.push("  " + block.replace(/\bchannel="[^"]+"/, `channel="TVA.ca@CFTMDT"`));
+              if (chMatch && /^CFTMDT\.ca$/i.test(chMatch[1])) {
+                tvaProgs.push("  " + block.replace(/\bchannel="[^"]+"/, `channel="${tvaId}"`));
               }
             }
 
+            const tvaChannelTag = `  <channel id="${tvaId}"><display-name>TVA (Canada) CFTM-DT</display-name></channel>`;
             const tvaXml =
               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
               "<tv>\n" +
-              "  <channel id=\"TVA.ca@CFTMDT\"><display-name>TVA (Canada) CFTM-DT</display-name></channel>\n" +
+              tvaChannelTag + "\n" +
               tvaProgs.join("\n") + "\n" +
               "</tv>\n";
             fs.writeFileSync("public/tva.xml", tvaXml);
-            console.log("Programmes CFTM écrits dans tva.xml:", tvaProgs.length);
+
+            if (fs.existsSync("public/guide.xml")) {
+              let mainXml = fs.readFileSync("public/guide.xml", "utf8");
+
+              if (!mainXml.includes(`id="${tvaId}"`)) {
+                const lastChannelIdx = mainXml.lastIndexOf("</channel>");
+                if (lastChannelIdx !== -1) {
+                  const insertPos = lastChannelIdx + "</channel>".length;
+                  mainXml = mainXml.slice(0, insertPos) + "\n" + tvaChannelTag + mainXml.slice(insertPos);
+                }
+              }
+
+              const existingKeys = new Set(
+                [...mainXml.matchAll(/<programme\b[^>]*\bstart="([^"]+)"[^>]*\bchannel="TVA\.ca@CFTMDT"/g)].map(m => m[1])
+              );
+              const newProgs = tvaProgs.filter(block => {
+                const startMatch = block.match(/\bstart="([^"]+)"/);
+                return startMatch && !existingKeys.has(startMatch[1]);
+              });
+
+              if (newProgs.length > 0 && /<\/tv>/i.test(mainXml)) {
+                mainXml = mainXml.replace(/<\/tv>\s*$/i, newProgs.join("\n") + "\n</tv>\n");
+              }
+
+              fs.writeFileSync("public/guide.xml", mainXml);
+              console.log("Ajoutés dans guide.xml pour TVA.ca@CFTMDT:", newProgs.length);
+            }
           '
-      - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./public

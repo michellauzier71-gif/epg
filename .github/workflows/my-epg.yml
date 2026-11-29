@@ -1,3 +1,51 @@
+name: Build Canada EPG
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - run: mkdir -p public
+      - run: |
+          curl -s https://iptv-org.github.io/iptv/countries/ca.m3u > ca.m3u
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const m3u = fs.readFileSync("ca.m3u", "utf8");
+            const ids = new Set([...m3u.matchAll(/tvg-id="([^"]+)"/g)].map(m => m[1]));
+            const seen = new Set();
+            let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<channels>\n";
+            for (const dir of fs.readdirSync("sites")) {
+              const fullDir = path.join("sites", dir);
+              if (!fs.statSync(fullDir).isDirectory()) continue;
+              for (const file of fs.readdirSync(fullDir)) {
+                if (!file.endsWith(".channels.xml")) continue;
+                const xml = fs.readFileSync(path.join(fullDir, file), "utf8");
+                const blocks = xml.match(/<channel\b[\s\S]*?<\/channel>/g) || [];
+                for (const block of blocks) {
+                  const idMatch = block.match(/xmltv_id="([^"]+)"/);
+                  if (idMatch && ids.has(idMatch[1]) && !seen.has(idMatch[1])) {
+                    seen.add(idMatch[1]);
+                    out += "  " + block + "\n";
+                  }
+                }
+              }
+            }
+            out += "</channels>\n";
+            fs.writeFileSync("ca_only.channels.xml", out);
+          '
+      - run: npm run grab --- --channels=ca_only.channels.xml --days=1 --output=public/guide.xml
       - run: |
           curl -sL https://www.open-epg.com/files/canada.xml.gz -o canada.xml.gz
           gunzip -f canada.xml.gz
@@ -51,3 +99,8 @@
               console.log("Ajoutés dans guide.xml pour TVA.ca@CFTMDT:", newProgs.length);
             }
           '
+      - name: Deploy to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public

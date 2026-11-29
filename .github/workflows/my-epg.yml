@@ -17,7 +17,20 @@ jobs:
           node-version: 20
       - run: npm install
       - run: mkdir -p public
-      - run: npm run grab --- --channels=sites/tvpassport.com/tvpassport.com.channels.xml --output=public/guide.xml
+      - run: |
+          curl -s https://iptv-org.github.io/iptv/countries/ca.m3u > ca.m3u
+          node -e '
+            const fs = require("fs");
+            const m3u = fs.readFileSync("ca.m3u", "utf8");
+            const ids = new Set([...m3u.matchAll(/tvg-id="([^"]+)"/g)].map(m => m[1]));
+            const xml = fs.readFileSync("sites/tvpassport.com/tvpassport.com.channels.xml", "utf8");
+            const filtered = xml.replace(/<channel\b[\s\S]*?<\/channel>/g, block => {
+              const idMatch = block.match(/xmltv_id="([^"]+)"/);
+              return (idMatch && ids.has(idMatch[1])) ? block : "";
+            });
+            fs.writeFileSync("ca_only.channels.xml", filtered);
+          '
+      - run: npm run grab --- --channels=ca_only.channels.xml --days=1 --output=public/guide.xml
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
